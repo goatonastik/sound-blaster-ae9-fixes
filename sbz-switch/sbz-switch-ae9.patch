@@ -1,0 +1,66 @@
+diff --git a/src/media/mod.rs b/src/media/mod.rs
+index 97fc433..302ee0c 100644
+--- a/src/media/mod.rs
++++ b/src/media/mod.rs
+@@ -150,15 +150,37 @@ impl Endpoint {
+     /// This allows discovery of a SoundCore implementation for devices that support it.
+     pub fn clsid(&self) -> Result<GUID, SoundCoreError> {
+         let store = self.property_store()?;
++        let redirect = PROPERTYKEY {
++            fmtid: PKEY_SOUNDCORECTL_CLSID_AE5.fmtid,
++            pid: 1,
++        };
+         let value = match store.get_string_value(&PKEY_SOUNDCORECTL_CLSID_AE5)? {
+             Some(value) => value,
+-            None => store
+-                .get_string_value(&PKEY_SOUNDCORECTL_CLSID_Z)?
+-                .ok_or(SoundCoreError::NotSupported)?,
++            None => match store.get_string_value(&PKEY_SOUNDCORECTL_CLSID_Z)? {
++                Some(value) => value,
++                // The AE-9 driver publishes this flag in place of the CLSID.
++                None if self.is_ae9() && store.get_u32_value(&redirect)? == Some(1) => {
++                    return parse_guid("{3C0E7BA7-F9C3-460F-BCBE-FC91A06EF3F3}")
++                        .map_err(|_| SoundCoreError::NotSupported);
++                }
++                None => return Err(SoundCoreError::NotSupported),
++            },
+         };
+         parse_guid(&value).or(Err(SoundCoreError::NotSupported))
+     }
+ 
++    pub(crate) fn is_ae9(&self) -> bool {
++        self.interface()
++            .map(|name| {
++                let name = match name.split_once("- ") {
++                    Some((prefix, suffix)) if prefix.chars().all(|ch| ch.is_ascii_digit()) => suffix,
++                    _ => name.as_str(),
++                };
++                name.eq_ignore_ascii_case("Sound Blaster AE-9")
++            })
++            .unwrap_or(false)
++    }
++
+     /// Gets the friendly name of the audio interface (sound adapter).
+     ///
+     /// See [Core Audio Properties: Device Properties](https://docs.microsoft.com/en-us/windows/desktop/coreaudio/core-audio-properties#device-properties).
+@@ -290,6 +312,20 @@ impl PropertyStore {
+         check(self.0.GetValue(key, property_value.as_mut_ptr()))?;
+         Ok(property_value.assume_init())
+     }
++    fn get_u32_value(&self, key: &PROPERTYKEY) -> Result<Option<u32>, Win32Error> {
++        unsafe {
++            let mut property = self.get_value(key)?;
++            // VT_UI4
++            let value = if property.vt == 19 {
++                Some(*property.data.ulVal())
++            } else {
++                None
++            };
++            PropVariantClear(&mut property);
++            Ok(value)
++        }
++    }
++
+     #[allow(clippy::cast_ptr_alignment)]
+     fn get_string_value(&self, key: &PROPERTYKEY) -> Result<Option<String>, GetPropertyError> {
+         unsafe {
